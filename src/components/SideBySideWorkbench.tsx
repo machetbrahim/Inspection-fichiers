@@ -74,6 +74,7 @@ export const SideBySideWorkbench: React.FC<Props> = ({
   const [zoom, setZoom] = useState(1);
   const [highlightedFindingId, setHighlightedFindingId] = useState<string | null>(null);
   const [activeCategory, setActiveCategory] = useState<FindingCategory | 'All'>(filterCategory);
+  const [tierFilter, setTierFilter] = useState<'All' | 'confirmed' | 'observation'>('All');
   const [onlyCurrentPage, setOnlyCurrentPage] = useState(false);
 
   // Page editor state (right pane)
@@ -86,6 +87,23 @@ export const SideBySideWorkbench: React.FC<Props> = ({
   const [editCorrection, setEditCorrection] = useState('');
   const [editComment, setEditComment] = useState('');
 
+  // Human-approval gate before applying corrections or visual replacements (no window.confirm)
+  const [pendingApproval, setPendingApproval] = useState<
+    | { type: 'finding'; finding: Finding }
+    | {
+        type: 'visual';
+        visual: {
+          id?: string;
+          title: string;
+          imageUrl: string;
+          svgOverlayLabels?: { id?: string; label: string; x: number; y: number; targetX: number; targetY: number }[];
+        };
+      }
+    | null
+  >(null);
+  const [approving, setApproving] = useState(false);
+  const [reinspectionPages, setReinspectionPages] = useState<number[]>([]);
+
   // Background inspection runner state
   const [inspectRunning, setInspectRunning] = useState(false);
   const [inspectStatus, setInspectStatus] = useState<string | null>(null);
@@ -94,7 +112,8 @@ export const SideBySideWorkbench: React.FC<Props> = ({
   const pauseRef = useRef(false);
   const [isPaused, setIsPaused] = useState(false);
 
-  // Export state
+  // Export state (preserve-original equations & templates is default)
+  const [exportMode, setExportMode] = useState<'preserve-original' | 'redesign-spread'>('preserve-original');
   const [exporting, setExporting] = useState<'pdf' | 'zip' | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
 
@@ -217,10 +236,21 @@ export const SideBySideWorkbench: React.FC<Props> = ({
         }
       }
 
+      const wasReinspection = book.workflowState === 'REINSPECTION' || Boolean(targetPages?.length);
+      const remainingReinspect = reinspectionPages.filter((p) => !queue.includes(p));
+      if (!cancelRef.current) {
+        setReinspectionPages(remainingReinspect);
+      }
+
       const finalTotal = findings.length + newFindingsCount;
       const finalConfirmed =
         findings.filter((f) => f.classification === 'Confirmed Error').length + newConfirmedCount;
-      const nextState = finalTotal > 0 ? 'CORRECTIONS_PROPOSED' : 'INSPECTION_COMPLETED';
+      const nextState =
+        remainingReinspect.length > 0 && !cancelRef.current
+          ? 'REINSPECTION'
+          : finalTotal > 0
+          ? 'CORRECTIONS_PROPOSED'
+          : 'INSPECTION_COMPLETED';
 
       await updateBookFields(book.id, {
         inspectedPageCount: Math.min(book.pageCount, completedNow),
@@ -234,8 +264,8 @@ export const SideBySideWorkbench: React.FC<Props> = ({
         book.id,
         actorName,
         'Gemini Vision',
-        'Inspection Run',
-        `Inspected ${queue.length} page(s); recorded ${newFindingsCount} new findings.`,
+        wasReinspection ? 'Reinspection Run' : 'Inspection Run',
+        `${wasReinspection ? 'Re-inspected' : 'Inspected'} page(s) [${queue.join(', ')}]; recorded ${newFindingsCount} new finding(s) (${newConfirmedCount} confirmed, ${newFindingsCount - newConfirmedCount} observation).`,
         cancelRef.current ? 'HUMAN_REVIEW' : nextState
       );
 
@@ -285,8 +315,13 @@ export const SideBySideWorkbench: React.FC<Props> = ({
     );
   }
 
+  const confirmedTierCount = findings.filter((f) => f.classification === 'Confirmed Error').length;
+  const observationTierCount = findings.length - confirmedTierCount;
+
   const filteredFindings = findings.filter((f) => {
     if (activeCategory !== 'All' && f.category !== activeCategory) return false;
+    if (tierFilter === 'confirmed' && f.classification !== 'Confirmed Error') return false;
+    if (tierFilter === 'observation' && f.classification === 'Confirmed Error') return false;
     if (onlyCurrentPage && f.pageNumber !== pageNumber) return false;
     return true;
   });
@@ -308,44 +343,113 @@ export const SideBySideWorkbench: React.FC<Props> = ({
         `Updated text and applied "${draftTemplate}" textbook template.`,
         'CORRECTION_IN_PROGRESS'
       );
+      await updateBookFields(book.id, { workflowState: 'REINSPECTION' });
+      setReinspectionPages((prev) => Array.from(new Set([...prev, currentPage.pageNumber])));
       await onRefreshBookData(book.id);
-      setActionMessage(`Saved changes for page ${currentPage.pageNumber}.`);
-      setTimeout(() => setActionMessage(null), 3000);
+      setActionMessage(`Saved page ${currentPage.pageNumber} and queued mandatory reinspection.`);
+      setTimeout(() => setActionMessage(null), 4000);
     } finally {
       setSavingPage(false);
     }
   };
 
-  const handleAttachVisual = async (visual: { imageUrl: string; title: string; svgOverlayLabels?: { id?: string; label: string; x: number; y: number; targetX: number; targetY: number }[] }) => {
+  const requestVisualApproval = (visual: {
+    id?: string;
+    title: string;
+    imageUrl: string;
+    svgOverlayLabels?: { id?: string; label: string; x: number; y: number; targetX: number; targetY: number }[];
+  }) => {
     if (!currentPage) return;
-    const labels = (visual.svgOverlayLabels || []).map((l, idx) => ({
-      id: l.id || `lbl_${idx}`,
-      label: l.label,
-      x: l.x,
-      y: l.y,
-      targetX: l.targetX,
-      targetY: l.targetY,
-    }));
-    await updateBookPage(book.id, currentPage.pageNumber, {
-      appliedVisualUrl: visual.imageUrl,
-      appliedVisualTitle: visual.title,
-      svgOverlayLabels: labels,
-    });
-    await onRefreshBookData(book.id);
-    setActionMessage(`Attached "${visual.title}" to page ${currentPage.pageNumber}.`);
-    setTimeout(() => setActionMessage(null), 3000);
+    setPendingApproval({ type: 'visual', visual });
   };
 
   const handleFindingDecision = async (f: Finding, status: Finding['status']) => {
-    await updateFinding(book.id, f.id, { status, reviewerName: actorName });
-    if (status === 'Accepted' && f.originalContent && f.proposedCorrection && currentPage?.pageNumber === f.pageNumber) {
-      if (draftText.includes(f.originalContent)) {
-        const nextText = draftText.replace(f.originalContent, f.proposedCorrection);
-        setDraftText(nextText);
-        await updateBookPage(book.id, f.pageNumber, { correctedText: nextText });
-      }
+    if (status === 'Accepted') {
+      // Rule 3: Require explicit human approval confirmation before applying any correction
+      setPendingApproval({ type: 'finding', finding: f });
+      return;
     }
+    await updateFinding(book.id, f.id, { status, reviewerName: actorName });
+    await addRevision(
+      userId,
+      book.id,
+      actorName,
+      'Reviewer',
+      `Finding ${status}`,
+      `Page ${f.pageNumber}: marked "${f.title}" as ${status}.`,
+      book.workflowState
+    );
     await onRefreshBookData(book.id);
+  };
+
+  const confirmPendingApproval = async () => {
+    if (!pendingApproval || approving) return;
+    setApproving(true);
+    try {
+      if (pendingApproval.type === 'finding') {
+        const f = pendingApproval.finding;
+        await updateFinding(book.id, f.id, { status: 'Accepted', reviewerName: actorName });
+        if (f.originalContent && f.proposedCorrection) {
+          const targetPage = pages.find((p) => p.pageNumber === f.pageNumber);
+          const baseText =
+            currentPage?.pageNumber === f.pageNumber
+              ? draftText
+              : targetPage?.correctedText || targetPage?.extractedText || '';
+          if (baseText.includes(f.originalContent)) {
+            const nextText = baseText.replace(f.originalContent, f.proposedCorrection);
+            if (currentPage?.pageNumber === f.pageNumber) {
+              setDraftText(nextText);
+            }
+            await updateBookPage(book.id, f.pageNumber, { correctedText: nextText });
+          }
+        }
+        await updateBookFields(book.id, { workflowState: 'REINSPECTION' });
+        await addRevision(
+          userId,
+          book.id,
+          actorName,
+          'Human Approver',
+          'Human-Approved Correction',
+          `Approved correction on page ${f.pageNumber}: "${f.title}". Reinspection required.`,
+          'REINSPECTION'
+        );
+        setReinspectionPages((prev) => Array.from(new Set([...prev, f.pageNumber])));
+        setPageNumber(f.pageNumber);
+        setActionMessage(`Approved by ${actorName}. Page ${f.pageNumber} is now queued for mandatory reinspection.`);
+      } else if (pendingApproval.type === 'visual' && currentPage) {
+        const visual = pendingApproval.visual;
+        const labels = (visual.svgOverlayLabels || []).map((l, idx) => ({
+          id: l.id || `lbl_${idx}`,
+          label: l.label,
+          x: l.x,
+          y: l.y,
+          targetX: l.targetX,
+          targetY: l.targetY,
+        }));
+        await updateBookPage(book.id, currentPage.pageNumber, {
+          appliedVisualUrl: visual.imageUrl,
+          appliedVisualTitle: visual.title,
+          svgOverlayLabels: labels,
+        });
+        await updateBookFields(book.id, { workflowState: 'REINSPECTION' });
+        await addRevision(
+          userId,
+          book.id,
+          actorName,
+          'Human Approver',
+          'Human-Approved Visual Replacement',
+          `Approved replacing figure on page ${currentPage.pageNumber} with "${visual.title}". Reinspection required.`,
+          'REINSPECTION'
+        );
+        setReinspectionPages((prev) => Array.from(new Set([...prev, currentPage.pageNumber])));
+        setActionMessage(`Approved visual replacement on page ${currentPage.pageNumber}. Reinspection required.`);
+      }
+      setPendingApproval(null);
+      await onRefreshBookData(book.id);
+      setTimeout(() => setActionMessage(null), 5000);
+    } finally {
+      setApproving(false);
+    }
   };
 
   const handleSaveFindingEdit = async (f: Finding) => {
@@ -361,12 +465,17 @@ export const SideBySideWorkbench: React.FC<Props> = ({
   const handleExportPdf = async () => {
     setExporting('pdf');
     setActionMessage(null);
+    setInspectError(null);
     try {
-      await exportCorrectedPdfFile({ book, pages, findings });
-      await addRevision(userId, book.id, actorName, 'Publisher', 'Final PDF Exported', `Exported ${book.pageFormat} print-ready vector PDF.`, 'EXPORTED');
+      await exportCorrectedPdfFile({ book, pages, findings, exportMode });
+      const label =
+        exportMode === 'preserve-original'
+          ? 'Exported preserved-original PDF (equations & templates intact + approved errata addendum).'
+          : 'Exported redesigned template spread PDF.';
+      await addRevision(userId, book.id, actorName, 'Publisher', 'Final PDF Exported', label, 'EXPORTED');
       await updateBookFields(book.id, { workflowState: 'EXPORTED' });
       await onRefreshBookData(book.id);
-      setActionMessage('Final print-ready PDF downloaded.');
+      setActionMessage(label);
     } catch (err) {
       setInspectError(err instanceof Error ? err.message : 'PDF export failed.');
     } finally {
@@ -513,16 +622,51 @@ export const SideBySideWorkbench: React.FC<Props> = ({
             <FolderArchive className="w-3.5 h-3.5" />
             <span>{exporting === 'zip' ? 'Packing...' : 'Export BUILD'}</span>
           </button>
+          <select
+            value={exportMode}
+            onChange={(e) => setExportMode(e.target.value as 'preserve-original' | 'redesign-spread')}
+            aria-label="PDF export mode"
+            className="px-2 py-1.5 text-xs border border-[#D4D0C5] rounded-md bg-white text-[#0F2B4C] whitespace-nowrap"
+            title="Choose whether to preserve original equations/templates or generate redesigned spread"
+          >
+            <option value="preserve-original">Preserve Original Equations</option>
+            <option value="redesign-spread">Redesigned Spread</option>
+          </select>
           <button
             onClick={handleExportPdf}
             disabled={exporting !== null}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0F2B4C] text-white rounded-md hover:bg-[#173B66] disabled:opacity-50 whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>{exporting === 'pdf' ? 'Exporting...' : 'Export Final PDF'}</span>
+            <span>{exporting === 'pdf' ? 'Exporting...' : 'Export PDF'}</span>
           </button>
         </div>
       </div>
+
+      {/* Mandatory Reinspection Notice Banner (Rule 3) */}
+      {(book.workflowState === 'REINSPECTION' || reinspectionPages.length > 0) && (
+        <div className="px-4 py-2.5 text-xs bg-[#FFFBEB] border border-[#F59E0B]/50 text-[#92400E] rounded-md flex flex-wrap items-center justify-between gap-2">
+          <span>
+            <strong>Reinspection required:</strong>{' '}
+            {reinspectionPages.length > 0
+              ? `Approved modification(s) on page(s) ${reinspectionPages.join(', ')} must be re-inspected before final approval.`
+              : 'This project has approved modifications pending Gemini Vision reinspection.'}
+          </span>
+          {!inspectRunning && (
+            <button
+              onClick={() => runInspection(reinspectionPages.length > 0 ? reinspectionPages : [pageNumber])}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[#92400E] text-white rounded hover:bg-[#78350F] whitespace-nowrap"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>
+                {reinspectionPages.length > 0
+                  ? `Re-inspect p.${reinspectionPages.join(', ')}`
+                  : `Re-inspect p.${pageNumber}`}
+              </span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Status notices */}
       {inspectStatus && (
@@ -578,6 +722,32 @@ export const SideBySideWorkbench: React.FC<Props> = ({
                 />
                 <span>Page {pageNumber} only</span>
               </label>
+            </div>
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+              <button
+                onClick={() => setTierFilter('All')}
+                className={`px-2 py-0.5 text-[11px] font-medium rounded whitespace-nowrap transition-colors ${
+                  tierFilter === 'All' ? 'bg-[#0F2B4C] text-white' : 'text-[#5C6675] hover:bg-[#EFECE5]'
+                }`}
+              >
+                All ({findings.length})
+              </button>
+              <button
+                onClick={() => setTierFilter('confirmed')}
+                className={`px-2 py-0.5 text-[11px] font-medium rounded whitespace-nowrap transition-colors ${
+                  tierFilter === 'confirmed' ? 'bg-[#991B1B] text-white' : 'text-[#991B1B] hover:bg-[#FEE2E2]'
+                }`}
+              >
+                Confirmed · خطأ مؤكّد ({confirmedTierCount})
+              </button>
+              <button
+                onClick={() => setTierFilter('observation')}
+                className={`px-2 py-0.5 text-[11px] font-medium rounded whitespace-nowrap transition-colors ${
+                  tierFilter === 'observation' ? 'bg-[#1D5FA7] text-white' : 'text-[#1D5FA7] hover:bg-[#EFF6FF]'
+                }`}
+              >
+                Note · ملاحظة ({observationTierCount})
+              </button>
             </div>
             <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
               {(['All', 'Scientific', 'Language', 'Visual', 'Layout', 'Educational'] as const).map((cat) => (
@@ -637,7 +807,15 @@ export const SideBySideWorkbench: React.FC<Props> = ({
                     </div>
 
                     <h3 className="text-sm font-semibold text-[#0F2B4C] mb-1">{f.title}</h3>
-                    <p className="text-[11px] font-medium text-[#5C6675] mb-2">{f.classification}</p>
+                    <p
+                      className={`text-[11px] font-semibold mb-2 ${
+                        f.classification === 'Confirmed Error' ? 'text-[#991B1B]' : 'text-[#1D5FA7]'
+                      }`}
+                    >
+                      {f.classification === 'Confirmed Error'
+                        ? 'خطأ مؤكّد · Confirmed Error'
+                        : `ملاحظة · Observation (${f.classification})`}
+                    </p>
                     <p className="text-xs text-[#334155] leading-relaxed mb-2.5">{f.description}</p>
 
                     {f.originalContent && (
@@ -688,7 +866,36 @@ export const SideBySideWorkbench: React.FC<Props> = ({
                     )}
 
                     {f.comment && !isEditing && (
-                      <p className="text-[11px] italic text-[#5C6675] mb-2">Note: {f.comment}</p>
+                      <p className="text-[11px] italic text-[#5C6675] mb-1.5">Note: {f.comment}</p>
+                    )}
+                    {f.reviewerName && !isEditing && (
+                      <p className="text-[10px] text-[#7A828F] mb-2">Reviewed by {f.reviewerName}</p>
+                    )}
+
+                    {pendingApproval?.type === 'finding' && pendingApproval.finding.id === f.id && (
+                      <div
+                        className="mb-2.5 p-2.5 rounded border border-[#F59E0B]/60 bg-[#FFFBEB] space-y-2"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <p className="text-[11px] text-[#92400E] leading-snug">
+                          Approve as <strong>{actorName}</strong> and queue page {f.pageNumber} for mandatory reinspection?
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={confirmPendingApproval}
+                            disabled={approving}
+                            className="px-2.5 py-1 text-[11px] font-semibold bg-[#166534] text-white rounded hover:bg-[#14532D] disabled:opacity-50"
+                          >
+                            {approving ? 'Approving...' : 'Confirm Human Approval'}
+                          </button>
+                          <button
+                            onClick={() => setPendingApproval(null)}
+                            className="px-2 py-1 text-[11px] text-[#5C6675] border border-[#D4D0C5] bg-white rounded"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
                     )}
 
                     <div className="flex items-center gap-2 pt-2 border-t border-[#F0EEE8]" onClick={(e) => e.stopPropagation()}>
@@ -697,7 +904,7 @@ export const SideBySideWorkbench: React.FC<Props> = ({
                         className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-[#166534] bg-[#F0FDF4] hover:bg-[#DCFCE7] rounded"
                       >
                         <Check className="w-3 h-3" />
-                        <span>Accept</span>
+                        <span>Approve & Apply</span>
                       </button>
                       <button
                         onClick={() => handleFindingDecision(f, 'Rejected')}
@@ -806,15 +1013,37 @@ export const SideBySideWorkbench: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* Quick attach visual */}
+            {/* Quick attach visual (requires human approval + reinspection) */}
             <div>
-              <p className="text-[11px] font-medium text-[#5C6675] mb-2">Attach Approved Illustration</p>
+              <p className="text-[11px] font-medium text-[#5C6675] mb-2">Replace / Attach Approved Illustration</p>
+              {pendingApproval?.type === 'visual' && (
+                <div className="mb-2.5 p-2.5 rounded border border-[#F59E0B]/60 bg-[#FFFBEB] space-y-2">
+                  <p className="text-[11px] text-[#92400E] leading-snug">
+                    Approve replacing page {pageNumber} figure with <strong>{pendingApproval.visual.title}</strong> as <strong>{actorName}</strong>? This queues reinspection.
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={confirmPendingApproval}
+                      disabled={approving}
+                      className="px-2.5 py-1 text-[11px] font-semibold bg-[#166534] text-white rounded hover:bg-[#14532D] disabled:opacity-50"
+                    >
+                      {approving ? 'Approving...' : 'Approve & Replace'}
+                    </button>
+                    <button
+                      onClick={() => setPendingApproval(null)}
+                      className="px-2 py-1 text-[11px] text-[#5C6675] border border-[#D4D0C5] bg-white rounded"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-2">
                 {allQuickVisuals.slice(0, 4).map((v) => (
                   <button
                     key={v.id}
                     type="button"
-                    onClick={() => handleAttachVisual(v)}
+                    onClick={() => requestVisualApproval(v)}
                     className="group border border-[#E3E0D7] rounded-md p-1.5 text-left hover:border-[#0F2B4C] transition-colors bg-white"
                   >
                     <div className="aspect-[4/3] rounded overflow-hidden bg-[#F8F7F4] mb-1">

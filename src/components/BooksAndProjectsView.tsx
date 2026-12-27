@@ -63,6 +63,13 @@ export const BooksAndProjectsView: React.FC<Props> = ({
       setNotice('Only authorized publishing owners or team leads may approve final publication.');
       return;
     }
+    if (
+      (next === 'APPROVED' || next === 'FINAL_APPROVAL') &&
+      (book.workflowState === 'REINSPECTION' || book.workflowState === 'CORRECTION_IN_PROGRESS')
+    ) {
+      setNotice('Mandatory reinspection must be completed inside the Workbench after approved corrections before granting final approval.');
+      return;
+    }
     await updateBookFields(book.id, { workflowState: next });
     await addRevision(
       userId,
@@ -113,8 +120,8 @@ export const BooksAndProjectsView: React.FC<Props> = ({
         listBookPages(book.id, userId),
         listBookFindings(book.id, userId),
       ]);
-      await exportCorrectedPdfFile({ book, pages, findings });
-      setNotice(`Exported final print-ready PDF for "${book.title}".`);
+      await exportCorrectedPdfFile({ book, pages, findings, exportMode: 'preserve-original' });
+      setNotice(`Exported preserved-original PDF (equations & templates intact) for "${book.title}".`);
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'PDF export failed.');
     } finally {
@@ -274,7 +281,7 @@ export const BooksAndProjectsView: React.FC<Props> = ({
                   onClick={() => handleExportPdf(book)}
                   disabled={busyId === book.id}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-[#D4D0C5] rounded-md text-[#0F2B4C] hover:border-[#0F2B4C] disabled:opacity-50"
-                  title="Export final print-ready PDF"
+                  title="Export PDF preserving original equations and templates with approved errata addendum"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>PDF</span>

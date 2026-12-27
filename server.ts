@@ -380,11 +380,10 @@ Detect errors across:
 4. Layout (overlapping text, misaligned blocks, margins, inconsistent typography, numbering)
 5. Educational (missing learning objectives, worked examples, summaries, prerequisite context)
 
-Be honest and calibrated:
-- Use "Confirmed Error" ONLY when mathematically, scientifically, or orthographically certain.
-- Use "Probable Error" when strong evidence exists.
-- Use "Needs Human Verification" when uncertain or image resolution is ambiguous.
-- Use "Improvement Suggestion" for pedagogical or design enhancements.
+Be strictly honest, calibrated, and enforce the TWO-TIER EDITORIAL DISTINCTION:
+- TIER 1 — "Confirmed Error" (خطأ مؤكّد): Use ONLY when mathematically, scientifically, or orthographically proven beyond reasonable doubt. Never guess.
+- TIER 2 — Observation / Note (ملاحظة): Use "Probable Error", "Improvement Suggestion", or "Needs Human Verification" whenever evidence is incomplete, ambiguous, stylistic, pedagogical, or requires expert verification. NEVER present a Tier 2 observation as a confirmed error.
+Every proposed correction requires explicit human approval followed by reinspection before export.
 Return bounding box coordinates (bboxX, bboxY, bboxW, bboxH) as normalized percentages 0–100 of the page image.`;
 
   try {
@@ -462,6 +461,7 @@ Return bounding box coordinates (bboxX, bboxY, bboxW, bboxH) as normalized perce
       model: 'gemini-helium',
       pageSummary: typeof result.pageSummary === 'string' ? result.pageSummary : '',
       findings: Array.isArray(result.findings) ? result.findings : [],
+      ruleSummary: 'Two-tier inspection enforced: Confirmed Error (خطأ مؤكّد) vs Observation (ملاحظة). Human approval & reinspection required.',
     });
   } catch (err) {
     const formatted = formatGeminiError(err);
@@ -622,6 +622,8 @@ const exportSchema = z.object({
   market: z.enum(['USA', 'Quebec']).default('USA'),
   pageFormat: z.enum(['US_LETTER', 'A4']).default('US_LETTER'),
   standards: z.array(z.string()).max(10).default([]),
+  pdfFileId: z.string().max(160).optional(),
+  exportMode: z.enum(['preserve-original', 'redesign-spread']).default('preserve-original'),
   pages: z.array(
     z.object({
       pageNumber: z.number().int().min(1),
@@ -648,8 +650,11 @@ const exportSchema = z.object({
       z.object({
         pageNumber: z.number(),
         category: z.string(),
+        classification: z.string().optional(),
         title: z.string(),
+        originalContent: z.string().optional(),
         proposedCorrection: z.string(),
+        reviewerName: z.string().optional(),
       })
     )
     .default([]),
@@ -687,6 +692,254 @@ app.post('/api/export/pdf', async (req, res) => {
   const d = parsed.data;
 
   try {
+    const navy = rgb(0.059, 0.169, 0.298);
+    const blue = rgb(0.114, 0.373, 0.655);
+    const amber = rgb(0.784, 0.478, 0.078);
+    const ivory = rgb(0.973, 0.969, 0.957);
+    const ink = rgb(0.094, 0.133, 0.188);
+    const muted = rgb(0.36, 0.4, 0.46);
+    const red = rgb(0.725, 0.11, 0.11);
+
+    const loadImageIntoDoc = async (targetDoc: PDFDocument, url: string) => {
+      if (!url) return null;
+      let filePath: string | null = null;
+      if (url.startsWith('/api/generated/')) {
+        const fname = url.replace('/api/generated/', '');
+        filePath = safeResolve(GENERATED_DIR, fname);
+      } else if (url.startsWith('/src/assets/images/')) {
+        const fname = url.replace('/src/assets/images/', '');
+        const base = path.resolve(process.cwd(), 'src', 'assets', 'images');
+        filePath = safeResolve(base, fname);
+      }
+      if (!filePath || !fs.existsSync(filePath)) return null;
+      const bytes = fs.readFileSync(filePath);
+      const ext = path.extname(filePath).toLowerCase();
+      if (ext === '.jpg' || ext === '.jpeg') return targetDoc.embedJpg(bytes);
+      return targetDoc.embedPng(bytes);
+    };
+
+    const safeAscii = (s: string) => s.replace(/[^\x20-\x7E\u00C0-\u00FF]/g, ' ');
+    const safeName = d.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48) || 'bm-textbook';
+
+    // MODE 1 (DEFAULT): Preserve Original PDF equations, vector fonts & templates intact.
+    // Applies only non-destructive errata indicators + appends human-approved addendum sheets.
+    if (d.exportMode === 'preserve-original') {
+      if (!d.pdfFileId) {
+        return res.status(400).json({
+          error: 'Original PDF file ID is required to preserve original equations and templates.',
+        });
+      }
+      const origPath = safeResolve(UPLOADS_DIR, `${d.pdfFileId}.pdf`);
+      if (!origPath || !fs.existsSync(origPath)) {
+        return res.status(404).json({
+          error: 'Original source PDF was not found on server. Cannot export in preserve-original mode without altering equations.',
+        });
+      }
+
+      const origBytes = fs.readFileSync(origPath);
+      const preservedDoc = await PDFDocument.load(origBytes, { ignoreEncryption: true });
+      const pSans = await preservedDoc.embedFont(StandardFonts.Helvetica);
+      const pSansBold = await preservedDoc.embedFont(StandardFonts.HelveticaBold);
+      const pSerifBold = await preservedDoc.embedFont(StandardFonts.TimesRomanBold);
+      const pSerif = await preservedDoc.embedFont(StandardFonts.TimesRoman);
+
+      preservedDoc.setTitle(`${d.title} (Preserved Original + Verified Errata)`);
+      preservedDoc.setAuthor(d.author || 'BM Academy');
+      preservedDoc.setSubject(`${d.subject} · ${d.gradeLevel} · ${d.market} · Equations & Templates Preserved`);
+
+      const origPages = preservedDoc.getPages();
+      const totalOrigPages = origPages.length;
+
+      // Subtle non-destructive footer strip only on pages with human-approved findings or visuals
+      for (let i = 0; i < totalOrigPages; i++) {
+        const pageNum = i + 1;
+        const page = origPages[i];
+        const { width: pw } = page.getSize();
+        const pageFindings = d.acceptedFindings.filter((f) => f.pageNumber === pageNum);
+        const pageMeta = d.pages.find((p) => p.pageNumber === pageNum);
+        const hasVisual = Boolean(pageMeta?.appliedVisualUrl);
+
+        if (pageFindings.length > 0 || hasVisual) {
+          const notes: string[] = [];
+          if (pageFindings.length > 0) notes.push(`${pageFindings.length} approved correction(s)`);
+          if (hasVisual) notes.push('1 approved replacement figure');
+          const stripText = safeAscii(
+            `BM Academy Verified Errata (original equations & template preserved): ${notes.join(' · ')} — see Addendum.`
+          ).slice(0, 120);
+          page.drawRectangle({
+            x: 18,
+            y: 6,
+            width: Math.max(200, pw - 36),
+            height: 13,
+            color: ivory,
+            borderColor: blue,
+            borderWidth: 0.4,
+            opacity: 0.92,
+          });
+          page.drawText(stripText, {
+            x: 24,
+            y: 9.5,
+            size: 6.5,
+            font: pSansBold,
+            color: navy,
+          });
+        }
+      }
+
+      // Append Human-Approved Corrections & Equations Addendum (multi-page if needed)
+      const addW = d.pageFormat === 'US_LETTER' ? 612 : 595.28;
+      const addH = d.pageFormat === 'US_LETTER' ? 792 : 841.89;
+      let addendumPage = preservedDoc.addPage([addW, addH]);
+      const drawAddendumHeader = (pg: typeof addendumPage, subtitleText: string) => {
+        pg.drawRectangle({ x: 0, y: addH - 58, width: addW, height: 58, color: navy });
+        pg.drawRectangle({ x: 44, y: addH - 18, width: 42, height: 2.5, color: amber });
+        pg.drawText('BM ACADEMY  ·  HUMAN-APPROVED CORRECTIONS ADDENDUM', {
+          x: 44,
+          y: addH - 34,
+          size: 10.5,
+          font: pSansBold,
+          color: rgb(1, 1, 1),
+        });
+        pg.drawText(safeAscii(subtitleText).slice(0, 100), {
+          x: 44,
+          y: addH - 49,
+          size: 8,
+          font: pSans,
+          color: rgb(0.84, 0.89, 0.95),
+        });
+      };
+
+      drawAddendumHeader(
+        addendumPage,
+        `${d.title} · Original ${totalOrigPages} page(s) preserved with original equations & layout untouched`
+      );
+
+      let ay = addH - 86;
+      addendumPage.drawText(
+        `Approved Findings & Equations Log (${d.acceptedFindings.length})`,
+        { x: 44, y: ay, size: 13, font: pSerifBold, color: navy }
+      );
+      ay -= 18;
+      addendumPage.drawText(
+        'Every entry below passed explicit human approval. Original PDF pages were NOT regenerated or flattened.',
+        { x: 44, y: ay, size: 8.5, font: pSans, color: muted }
+      );
+      ay -= 22;
+
+      if (d.acceptedFindings.length === 0) {
+        addendumPage.drawText('No human-approved text/equation corrections were recorded for this export.', {
+          x: 44,
+          y: ay,
+          size: 10,
+          font: pSerif,
+          color: ink,
+        });
+        ay -= 24;
+      } else {
+        for (const f of d.acceptedFindings) {
+          if (ay < 120) {
+            addendumPage = preservedDoc.addPage([addW, addH]);
+            drawAddendumHeader(addendumPage, `${d.title} · Approved Corrections (continued)`);
+            ay = addH - 86;
+          }
+          const isConfirmed = f.classification === 'Confirmed Error';
+          const tierLabel = isConfirmed ? 'CONFIRMED ERROR' : `OBSERVATION / NOTE (${f.classification || 'Review'})`;
+          const origLines = wrapText(f.originalContent || '—', 84).slice(0, 2);
+          const corrLines = wrapText(f.proposedCorrection || '—', 84).slice(0, 3);
+          const blockH = 44 + (origLines.length + corrLines.length) * 11;
+
+          addendumPage.drawRectangle({
+            x: 44,
+            y: ay - blockH + 14,
+            width: addW - 88,
+            height: blockH,
+            color: ivory,
+            borderColor: rgb(0.86, 0.84, 0.8),
+            borderWidth: 0.6,
+          });
+          addendumPage.drawText(
+            safeAscii(`Page ${f.pageNumber}  ·  ${f.category}  ·  ${tierLabel}${f.reviewerName ? `  ·  Approved by: ${f.reviewerName}` : ''}`).slice(0, 108),
+            { x: 54, y: ay, size: 7.5, font: pSansBold, color: isConfirmed ? red : blue }
+          );
+          ay -= 13;
+          addendumPage.drawText(safeAscii(f.title).slice(0, 88), {
+            x: 54,
+            y: ay,
+            size: 9.5,
+            font: pSerifBold,
+            color: navy,
+          });
+          ay -= 12;
+          for (const ol of origLines) {
+            addendumPage.drawText(safeAscii(`Original: ${ol}`), { x: 54, y: ay, size: 7.5, font: pSans, color: muted });
+            ay -= 11;
+          }
+          for (const cl of corrLines) {
+            addendumPage.drawText(safeAscii(`Corrected: ${cl}`), { x: 54, y: ay, size: 7.5, font: pSansBold, color: ink });
+            ay -= 11;
+          }
+          ay -= 18;
+        }
+      }
+
+      // Append Approved Visual Replacements sheet if any pages have attached illustrations
+      const visualPages = d.pages.filter((p) => Boolean(p.appliedVisualUrl));
+      for (const vp of visualPages) {
+        const img = await loadImageIntoDoc(preservedDoc, vp.appliedVisualUrl);
+        if (!img) continue;
+        const vPage = preservedDoc.addPage([addW, addH]);
+        drawAddendumHeader(
+          vPage,
+          `Approved Replacement Figure for Original Page ${vp.pageNumber} — editable vector labels applied`
+        );
+        const boxX = 44;
+        const boxW = addW - 88;
+        const boxH = 380;
+        const boxY = addH - 120 - boxH;
+        vPage.drawRectangle({
+          x: boxX,
+          y: boxY,
+          width: boxW,
+          height: boxH,
+          color: rgb(1, 1, 1),
+          borderColor: rgb(0.86, 0.84, 0.8),
+          borderWidth: 1,
+        });
+        const scale = Math.min((boxW - 24) / img.width, (boxH - 40) / img.height);
+        const drawW = img.width * scale;
+        const drawH = img.height * scale;
+        const drawX = boxX + (boxW - drawW) / 2;
+        const drawY = boxY + (boxH - drawH) / 2 + 12;
+        vPage.drawImage(img, { x: drawX, y: drawY, width: drawW, height: drawH });
+
+        for (const lbl of vp.svgOverlayLabels.slice(0, 10)) {
+          const lx = drawX + (lbl.x / 100) * drawW;
+          const ly = drawY + ((100 - lbl.y) / 100) * drawH;
+          const tx = drawX + (lbl.targetX / 100) * drawW;
+          const tyPt = drawY + ((100 - lbl.targetY) / 100) * drawH;
+          vPage.drawLine({ start: { x: lx, y: ly }, end: { x: tx, y: tyPt }, thickness: 0.9, color: navy });
+          vPage.drawCircle({ x: tx, y: tyPt, size: 2.8, color: amber });
+          vPage.drawText(safeAscii(lbl.label).slice(0, 34), {
+            x: Math.max(boxX + 8, Math.min(boxX + boxW - 120, lx - 12)),
+            y: ly + 4,
+            size: 8,
+            font: pSansBold,
+            color: navy,
+          });
+        }
+        vPage.drawText(
+          safeAscii(`Figure ${vp.pageNumber}.1 — ${vp.appliedVisualTitle || 'Approved Replacement Visual'}`).slice(0, 90),
+          { x: boxX + 10, y: boxY + 10, size: 9, font: pSansBold, color: muted }
+        );
+      }
+
+      const pdfBytes = await preservedDoc.save();
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeName}-verified-preserved.pdf"`);
+      return res.send(Buffer.from(pdfBytes));
+    }
+
+    // MODE 2 (OPTIONAL SECONDARY): Redesigned template spread export
     const doc = await PDFDocument.create();
     doc.setTitle(d.title);
     doc.setAuthor(d.author || 'BM Academy');
@@ -699,12 +952,6 @@ app.post('/api/export/pdf', async (req, res) => {
 
     const width = d.pageFormat === 'US_LETTER' ? 612 : 595.28;
     const height = d.pageFormat === 'US_LETTER' ? 792 : 841.89;
-    const navy = rgb(0.059, 0.169, 0.298);
-    const blue = rgb(0.114, 0.373, 0.655);
-    const amber = rgb(0.784, 0.478, 0.078);
-    const ivory = rgb(0.973, 0.969, 0.957);
-    const ink = rgb(0.094, 0.133, 0.188);
-    const muted = rgb(0.36, 0.4, 0.46);
 
     // Title cover page
     const cover = doc.addPage([width, height]);
@@ -911,9 +1158,8 @@ app.post('/api/export/pdf', async (req, res) => {
     }
 
     const pdfBytes = await doc.save();
-    const safeName = d.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48) || 'bm-textbook';
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="${safeName}-final.pdf"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}-redesigned.pdf"`);
     res.send(Buffer.from(pdfBytes));
   } catch (err) {
     const message = err instanceof Error ? err.message : 'PDF export failed.';
