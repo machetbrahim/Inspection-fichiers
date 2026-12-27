@@ -1,0 +1,328 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Public studio profile for an authenticated team member (PII isolated in private subcollection).",
+      "type": "object",
+      "properties": {
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 600 },
+        "role": { "type": "string", "enum": ["owner", "lead", "member", "reviewer", "designer", "viewer"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["displayName", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "User Private Info",
+      "description": "Private PII record isolated from public profile reads.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "updatedAt"]
+    },
+    "TeamMember": {
+      "title": "Team Member",
+      "description": "Authorized team roster record managed by the project owner or team leader.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "role": { "type": "string", "enum": ["owner", "lead", "member", "reviewer", "designer", "viewer"] },
+        "department": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["Active", "Invited", "Suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "displayName", "email", "role", "department", "status", "createdAt", "updatedAt"]
+    },
+    "Book": {
+      "title": "Book BUILD Project",
+      "description": "Master editable textbook BUILD project containing metadata, standards, and workflow state.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "subtitle": { "type": "string", "maxLength": 240 },
+        "author": { "type": "string", "maxLength": 140 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "gradeLevel": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "market": { "type": "string", "enum": ["USA", "Quebec"] },
+        "language": { "type": "string", "enum": ["en-US", "fr-CA"] },
+        "pageFormat": { "type": "string", "enum": ["US_LETTER", "A4"] },
+        "standards": { "type": "array", "description": "Bounded up to 10 curriculum standards tags." },
+        "workflowState": {
+          "type": "string",
+          "enum": [
+            "UPLOADED",
+            "WAITING_FOR_INSPECTION",
+            "INSPECTING",
+            "INSPECTION_COMPLETED",
+            "CORRECTIONS_PROPOSED",
+            "HUMAN_REVIEW",
+            "CORRECTION_IN_PROGRESS",
+            "REINSPECTION",
+            "FINAL_APPROVAL",
+            "APPROVED",
+            "EXPORTED",
+            "ARCHIVED"
+          ]
+        },
+        "pageCount": { "type": "integer" },
+        "inspectedPageCount": { "type": "integer" },
+        "totalFindings": { "type": "integer" },
+        "confirmedErrors": { "type": "integer" },
+        "pdfFileId": { "type": "string", "maxLength": 160 },
+        "originalFileName": { "type": "string", "maxLength": 260 },
+        "pageWidthPt": { "type": "number" },
+        "pageHeightPt": { "type": "number" },
+        "templateStyle": { "type": "string", "maxLength": 80 },
+        "assignedToName": { "type": "string", "maxLength": 120 },
+        "driveFolder": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "subtitle",
+        "author",
+        "subject",
+        "gradeLevel",
+        "market",
+        "language",
+        "pageFormat",
+        "standards",
+        "workflowState",
+        "pageCount",
+        "inspectedPageCount",
+        "totalFindings",
+        "confirmedErrors",
+        "pdfFileId",
+        "originalFileName",
+        "pageWidthPt",
+        "pageHeightPt",
+        "templateStyle",
+        "assignedToName",
+        "driveFolder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BookPage": {
+      "title": "Book Page",
+      "description": "Extracted text, layout metadata, inspection status, and redesign template for a single textbook page.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "bookId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "pageNumber": { "type": "integer" },
+        "widthPt": { "type": "number" },
+        "heightPt": { "type": "number" },
+        "extractedText": { "type": "string", "maxLength": 24000 },
+        "correctedText": { "type": "string", "maxLength": 24000 },
+        "fonts": { "type": "array", "description": "Bounded up to 15 font family strings." },
+        "imageCount": { "type": "integer" },
+        "inspectionStatus": { "type": "string", "enum": ["PENDING", "INSPECTING", "COMPLETED", "FAILED"] },
+        "lastError": { "type": "string", "maxLength": 500 },
+        "redesignTemplate": { "type": "string", "maxLength": 80 },
+        "appliedVisualUrl": { "type": "string", "maxLength": 600 },
+        "appliedVisualTitle": { "type": "string", "maxLength": 200 },
+        "svgOverlayLabels": { "type": "array", "description": "Bounded up to 12 editable SVG callout labels." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "bookId",
+        "pageNumber",
+        "widthPt",
+        "heightPt",
+        "extractedText",
+        "correctedText",
+        "fonts",
+        "imageCount",
+        "inspectionStatus",
+        "lastError",
+        "redesignTemplate",
+        "appliedVisualUrl",
+        "appliedVisualTitle",
+        "svgOverlayLabels",
+        "updatedAt"
+      ]
+    },
+    "Finding": {
+      "title": "Inspection Finding",
+      "description": "Scientific, linguistic, visual, layout, or educational finding produced by Gemini Vision.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "bookId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "pageNumber": { "type": "integer" },
+        "category": { "type": "string", "enum": ["Scientific", "Language", "Visual", "Layout", "Educational"] },
+        "classification": {
+          "type": "string",
+          "enum": ["Confirmed Error", "Probable Error", "Improvement Suggestion", "Needs Human Verification"]
+        },
+        "severity": { "type": "string", "enum": ["Critical", "High", "Medium", "Low"] },
+        "confidence": { "type": "integer" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2500 },
+        "originalContent": { "type": "string", "maxLength": 2000 },
+        "proposedCorrection": { "type": "string", "maxLength": 2000 },
+        "recommendedAction": { "type": "string", "maxLength": 600 },
+        "bboxX": { "type": "number" },
+        "bboxY": { "type": "number" },
+        "bboxW": { "type": "number" },
+        "bboxH": { "type": "number" },
+        "status": { "type": "string", "enum": ["Open", "Accepted", "Rejected", "Corrected", "Resolved"] },
+        "comment": { "type": "string", "maxLength": 1000 },
+        "reviewerName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "bookId",
+        "pageNumber",
+        "category",
+        "classification",
+        "severity",
+        "confidence",
+        "title",
+        "description",
+        "originalContent",
+        "proposedCorrection",
+        "recommendedAction",
+        "bboxX",
+        "bboxY",
+        "bboxW",
+        "bboxH",
+        "status",
+        "comment",
+        "reviewerName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Revision": {
+      "title": "Revision Audit Log",
+      "description": "Immutable history record of workflow transitions, approvals, and edits.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "bookId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actorRole": { "type": "string", "maxLength": 60 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "summary": { "type": "string", "maxLength": 1000 },
+        "workflowState": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "bookId", "actorName", "actorRole", "action", "summary", "workflowState", "createdAt"]
+    },
+    "VisualAsset": {
+      "title": "Visual Library Asset",
+      "description": "Generated or curated scientific illustration stored with prompt, model, and SVG label overlay metadata.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "bookId": { "type": "string", "maxLength": 128 },
+        "bookTitle": { "type": "string", "maxLength": 200 },
+        "pageNumber": { "type": "integer" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "concept": { "type": "string", "maxLength": 300 },
+        "subject": { "type": "string", "maxLength": 80 },
+        "gradeLevel": { "type": "string", "maxLength": 60 },
+        "market": { "type": "string", "enum": ["USA", "Quebec"] },
+        "visualStyle": { "type": "string", "maxLength": 120 },
+        "prompt": { "type": "string", "maxLength": 4000 },
+        "modelUsed": { "type": "string", "maxLength": 120 },
+        "imageUrl": { "type": "string", "maxLength": 600 },
+        "approvalStatus": { "type": "string", "enum": ["Draft", "Approved", "Rejected"] },
+        "versionNumber": { "type": "integer" },
+        "svgOverlayLabels": { "type": "array", "description": "Bounded up to 12 editable SVG label overlays." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "bookId",
+        "bookTitle",
+        "pageNumber",
+        "title",
+        "concept",
+        "subject",
+        "gradeLevel",
+        "market",
+        "visualStyle",
+        "prompt",
+        "modelUsed",
+        "imageUrl",
+        "approvalStatus",
+        "versionNumber",
+        "svgOverlayLabels",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Real-time workspace notification for task assignments, inspections, and approvals.",
+      "type": "object",
+      "properties": {
+        "recipientUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "type": { "type": "string", "enum": ["inspection", "assignment", "review", "approval", "export", "system"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "message": { "type": "string", "maxLength": 600 },
+        "bookId": { "type": "string", "maxLength": 128 },
+        "read": { "type": "boolean" },
+        "deliveryStatus": { "type": "string", "enum": ["Delivered", "Read"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientUid", "actorName", "type", "title", "message", "bookId", "read", "deliveryStatus", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Non-PII profile info for studio members."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII email info readable only by owner or admin."
+    },
+    "/teamMembers/{memberId}": {
+      "schema": { "$ref": "#/entities/TeamMember" },
+      "description": "Role-based team roster (Ibrahim Machet owner, Taziri lead, Massi member)."
+    },
+    "/books/{bookId}": {
+      "schema": { "$ref": "#/entities/Book" },
+      "description": "Master BUILD projects for imported textbooks."
+    },
+    "/books/{bookId}/pages/{pageId}": {
+      "schema": { "$ref": "#/entities/BookPage" },
+      "description": "Per-page extracted text, inspection state, and redesign metadata."
+    },
+    "/books/{bookId}/findings/{findingId}": {
+      "schema": { "$ref": "#/entities/Finding" },
+      "description": "Gemini Vision inspection findings linked to specific book pages."
+    },
+    "/books/{bookId}/revisions/{revisionId}": {
+      "schema": { "$ref": "#/entities/Revision" },
+      "description": "Immutable audit trail and version history entries."
+    },
+    "/visualLibrary/{visualId}": {
+      "schema": { "$ref": "#/entities/VisualAsset" },
+      "description": "Curated and AI-generated educational illustrations."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "In-app notifications with read tracking."
+    }
+  }
+}

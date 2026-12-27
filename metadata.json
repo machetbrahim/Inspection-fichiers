@@ -1,0 +1,6 @@
+{
+  "name": "BM ACADEMY – AI Textbook Studio",
+  "description": "AI-powered educational textbook inspection, scientific correction, illustration design, BUILD project management, and publishing studio for the USA and Québec markets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
