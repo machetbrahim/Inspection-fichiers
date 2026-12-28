@@ -8,11 +8,44 @@ import { GoogleGenAI } from '@google/genai';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { z } from 'zod';
 import { createServer as createViteServer } from 'vite';
+import { createRateLimiter, createRequireAuth } from './apiAuth';
 
 const PORT = 3000;
 const app = express();
 
 app.use(express.json({ limit: '25mb' }));
+
+// --- API protection -------------------------------------------------------
+// The signed-in UI is not protection by itself: every route that spends
+// Gemini quota or writes files requires a verified Firebase ID token and
+// is rate-limited per user. /api/health stays public (it reveals no secret),
+// and file downloads stay link-based until they move to signed storage URLs.
+function resolveFirebaseProjectId(): string | null {
+  const fromEnv = process.env.FIREBASE_PROJECT_ID?.trim();
+  if (fromEnv) return fromEnv;
+  try {
+    const raw = fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { projectId?: unknown };
+    return typeof parsed.projectId === 'string' && parsed.projectId ? parsed.projectId : null;
+  } catch {
+    return null;
+  }
+}
+
+const requireAuth = createRequireAuth({ projectId: resolveFirebaseProjectId() });
+const HOUR_MS = 60 * 60 * 1000;
+const uploadLimiter = createRateLimiter({ bucket: 'pdf-upload', limit: 30, windowMs: HOUR_MS });
+const sampleLimiter = createRateLimiter({ bucket: 'pdf-sample', limit: 30, windowMs: HOUR_MS });
+const inspectLimiter = createRateLimiter({ bucket: 'inspect-page', limit: 300, windowMs: HOUR_MS });
+const promptLimiter = createRateLimiter({ bucket: 'image-prompt', limit: 60, windowMs: HOUR_MS });
+const generateLimiter = createRateLimiter({ bucket: 'image-generate', limit: 30, windowMs: HOUR_MS });
+const exportLimiter = createRateLimiter({ bucket: 'export-pdf', limit: 60, windowMs: HOUR_MS });
+
+app.use('/api', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  next();
+});
 
 // Confined local storage for original PDFs and generated images (never in Firestore docs)
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -104,7 +137,7 @@ app.get('/api/health', (_req, res) => {
 });
 
 // 2. Upload real PDF
-app.post('/api/pdf/upload', (req, res) => {
+app.post('/api/pdf/upload', requireAuth, uploadLimiter, (req, res) => {
   upload.single('file')(req, res, async (uploadErr: unknown) => {
     if (uploadErr) {
       const message = uploadErr instanceof Error ? uploadErr.message : 'PDF upload failed.';
@@ -153,7 +186,7 @@ const sampleSchema = z.object({
   market: z.enum(['USA', 'Quebec']).default('USA'),
 });
 
-app.post('/api/pdf/create-sample', async (req, res) => {
+app.post('/api/pdf/create-sample', requireAuth, sampleLimiter, async (req, res) => {
   const parsed = sampleSchema.safeParse(req.body ?? {});
   const market = parsed.success ? parsed.data.market : 'USA';
 
@@ -349,7 +382,7 @@ const inspectSchema = z.object({
   standards: z.array(z.string()).max(10).default([]),
 });
 
-app.post('/api/inspect/page', async (req, res) => {
+app.post('/api/inspect/page', requireAuth, inspectLimiter, async (req, res) => {
   const parsed = inspectSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: 'Invalid inspection payload.', details: parsed.error.flatten() });
@@ -478,7 +511,7 @@ const promptSchema = z.object({
   visualStyle: z.string().max(120).default('Photorealistic 3D Scientific Illustration'),
 });
 
-app.post('/api/images/prompt', async (req, res) => {
+app.post('/api/images/prompt', requireAuth, promptLimiter, async (req, res) => {
   const parsed = promptSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: 'Please provide a scientific concept to generate a prompt.' });
@@ -548,7 +581,7 @@ const generateImageSchema = z.object({
   imageSize: z.enum(['1K', '2K']).default('1K'),
 });
 
-app.post('/api/images/generate', async (req, res) => {
+app.post('/api/images/generate', requireAuth, generateLimiter, async (req, res) => {
   const parsed = generateImageSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: 'Invalid image generation request.' });
@@ -684,7 +717,7 @@ function wrapText(text: string, maxChars: number): string[] {
   return result;
 }
 
-app.post('/api/export/pdf', async (req, res) => {
+app.post('/api/export/pdf', requireAuth, exportLimiter, async (req, res) => {
   const parsed = exportSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: 'Invalid PDF export payload.' });
