@@ -3,6 +3,7 @@ import { FileText, Upload, ArrowRight } from 'lucide-react';
 import { Book, BookLanguage, CORE_TEAM_ROSTER, DRIVE_FOLDERS, Market, PageFormat, TeamMember } from '../types';
 import { extractAllPagesMetadata, loadPdfDocument } from '../lib/pdfTools';
 import { createBookProject } from '../lib/studioStore';
+import { authFetch } from '../lib/api';
 
 interface Props {
   userId: string;
@@ -128,7 +129,7 @@ export const NewInspectionView: React.FC<Props> = ({ userId, actorName, team, on
     try {
       const formData = new FormData();
       formData.append('file', pendingFile);
-      const res = await fetch('/api/pdf/upload', { method: 'POST', body: formData });
+      const res = await authFetch('/api/pdf/upload', { method: 'POST', body: formData });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'PDF upload failed.');
       await createProjectFromServerPdf(data, startInspection);
@@ -145,7 +146,7 @@ export const NewInspectionView: React.FC<Props> = ({ userId, actorName, team, on
     setErrorMessage(null);
     setStatusMessage('Generating sample 2-page textbook PDF with intentional errors...');
     try {
-      const res = await fetch('/api/pdf/create-sample', {
+      const res = await authFetch('/api/pdf/create-sample', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ market }),

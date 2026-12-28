@@ -3,6 +3,7 @@ import { Check, Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
 import { Book, Market, SvgOverlayLabel, VisualAsset } from '../types';
 import { SvgLabelOverlay } from './SvgLabelOverlay';
 import { createVisualAsset, updateBookPage } from '../lib/studioStore';
+import { authFetch } from '../lib/api';
 
 interface Props {
   userId: string;
@@ -53,7 +54,7 @@ export const ImageStudioView: React.FC<Props> = ({
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      const res = await fetch('/api/images/prompt', {
+      const res = await authFetch('/api/images/prompt', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ concept, subject, gradeLevel, market, visualStyle }),
@@ -91,7 +92,7 @@ export const ImageStudioView: React.FC<Props> = ({
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      const res = await fetch('/api/images/generate', {
+      const res = await authFetch('/api/images/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt, model, aspectRatio: '4:3', imageSize: '1K' }),

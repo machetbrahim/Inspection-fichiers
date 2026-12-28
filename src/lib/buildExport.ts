@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import { Book, BookPage, Finding, Revision, VisualAsset } from '../types';
+import { authFetch } from './api';
 
 export async function exportBuildProjectZip(params: {
   book: Book;
@@ -174,7 +175,7 @@ export async function exportCorrectedPdfFile(params: {
     (f) => f.status === 'Accepted' || f.status === 'Corrected' || f.status === 'Resolved'
   );
 
-  const res = await fetch('/api/export/pdf', {
+  const res = await authFetch('/api/export/pdf', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({

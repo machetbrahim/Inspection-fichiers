@@ -36,6 +36,7 @@ import {
   updateFinding,
 } from '../lib/studioStore';
 import { exportBuildProjectZip, exportCorrectedPdfFile } from '../lib/buildExport';
+import { authFetch } from '../lib/api';
 
 interface Props {
   userId: string;
@@ -181,7 +182,7 @@ export const SideBySideWorkbench: React.FC<Props> = ({
         try {
           const { dataUrl } = await renderPdfPageToDataUrl(pdfDoc, pNum, 1.3, 'image/jpeg');
           const pMeta = pages.find((p) => p.pageNumber === pNum);
-          const res = await fetch('/api/inspect/page', {
+          const res = await authFetch('/api/inspect/page', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
